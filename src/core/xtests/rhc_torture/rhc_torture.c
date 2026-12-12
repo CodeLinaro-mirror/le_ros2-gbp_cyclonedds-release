@@ -95,7 +95,9 @@ static int64_t dds_time_uniq (void)
 static struct ddsi_serdata *mksample (int32_t keyval, unsigned statusinfo)
 {
   RhcTypes_T d = { keyval, "A", (int32_t) ++seq, 0, "B" };
-  struct ddsi_serdata *sd = ddsi_serdata_from_sample (mdtype, SDK_DATA, &d);
+  struct ddsi_serdata *sd;
+  if (ddsi_serdata_from_sample_err (&sd, mdtype, SDK_DATA, &d) != DDS_RETCODE_OK)
+    return NULL;
   sd->statusinfo = statusinfo;
   sd->timestamp.v = dds_time_uniq ();
   return sd;
@@ -104,7 +106,9 @@ static struct ddsi_serdata *mksample (int32_t keyval, unsigned statusinfo)
 static struct ddsi_serdata *mkkeysample (int32_t keyval, unsigned statusinfo)
 {
   RhcTypes_T d = { keyval, "A", 0, 0, "B" };
-  struct ddsi_serdata *sd = ddsi_serdata_from_sample (mdtype, SDK_KEY, &d);
+  struct ddsi_serdata *sd;
+  if (ddsi_serdata_from_sample_err (&sd, mdtype, SDK_KEY, &d) != DDS_RETCODE_OK)
+    return NULL;
   sd->statusinfo = statusinfo;
   sd->timestamp.v = dds_time_uniq ();
   return sd;
@@ -333,7 +337,7 @@ static void rdtkcond (struct dds_rhc *rhc, dds_readcond *cond, const struct chec
   ddsi_thread_state_awake_domain_ok (ddsi_lookup_thread_state ());
   struct dds_read_collect_sample_arg arg;
   dds_read_collect_sample_arg_init (&arg, rres_ptrs, rres_iseq, NULL, NULL);
-  cnt = op (rhc, (max <= 0) ? (int32_t) (sizeof (rres_iseq) / sizeof (rres_iseq[0])) : max, cond ? DDS_RHC_NO_STATE_MASK_SET : (DDS_ANY_SAMPLE_STATE | DDS_ANY_VIEW_STATE | DDS_ANY_INSTANCE_STATE), 0, cond, dds_read_collect_sample, &arg);
+  cnt = op (rhc, (max <= 0) ? (int32_t) (sizeof (rres_iseq) / sizeof (rres_iseq[0])) : max, cond ? DDS_RHC_NO_STATE_MASK_SET : (DDS_ANY_SAMPLE_STATE | DDS_ANY_VIEW_STATE | DDS_ANY_INSTANCE_STATE), 0, cond, dds_read_collect_sample, &arg, false);
   ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
   if (max > 0 && cnt > max) {
     printf ("%s TOO MUCH DATA (%d > %d)\n", opname, cnt, max);

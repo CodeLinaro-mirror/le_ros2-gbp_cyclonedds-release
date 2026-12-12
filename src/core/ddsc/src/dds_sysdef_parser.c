@@ -99,23 +99,28 @@
       return SD_PARSE_RESULT_ERR; \
   }
 
+#define CREATE_NODE_LIST_ST(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current) \
+do { \
+  struct parent_type *parent = (struct parent_type *) current; \
+  _CREATE_NODE(pstate, element_type, element_kind, ELEMENT_DATA_TYPE_GENERIC, parent_kind, current, element_init, element_fini); \
+  if (parent->element_name == NULL) { \
+    parent->element_name = (struct element_type *) current; \
+  } else { \
+    struct xml_element *tail = (struct xml_element *) parent->element_name; \
+    while (tail->next != NULL) { \
+      tail = tail->next; \
+    } \
+    tail->next = current; \
+  } \
+} while (0)
+
 #define CREATE_NODE_LIST(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current) \
   do { \
-    struct parent_type *parent = (struct parent_type *) current; \
-    _CREATE_NODE(pstate, element_type, element_kind, ELEMENT_DATA_TYPE_GENERIC, parent_kind, current, element_init, element_fini); \
-    if (parent->element_name == NULL) { \
-      parent->element_name = (struct element_type *) current; \
-    } else { \
-      struct xml_element *tail = (struct xml_element *) parent->element_name; \
-      while (tail->next != NULL) { \
-        tail = tail->next; \
-      } \
-      tail->next = current; \
-    } \
+    CREATE_NODE_LIST_ST(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current); \
     goto status_ok; \
   } while (0)
 
-#define CREATE_NODE_SINGLE(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current) \
+#define CREATE_NODE_SINGLE_ST(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current) \
   do { \
     struct parent_type *parent = (struct parent_type *) current; \
     if (parent->element_name != NULL) { \
@@ -124,6 +129,12 @@
     } \
     _CREATE_NODE(pstate, element_type, element_kind, ELEMENT_DATA_TYPE_GENERIC, parent_kind, current, element_init, element_fini); \
     parent->element_name = (struct element_type *) current; \
+    goto status_ok; \
+  } while (0)
+
+#define CREATE_NODE_SINGLE(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current) \
+  do { \
+    CREATE_NODE_SINGLE_ST(pstate, element_type, element_kind, element_init, element_fini, element_name, parent_type, parent_kind, current); \
     goto status_ok; \
   } while (0)
 
@@ -266,7 +277,7 @@ static bool str_to_bool (const char *str, bool *value)
   return true;
 }
 
-static struct xml_element *new_node (struct parse_sysdef_state * const pstate, enum element_kind kind, enum element_data_type data_type, struct xml_element *parent, size_t size, init_fn init, fini_fn fini)
+static struct xml_element *new_node (struct parse_sysdef_state * const pstate, enum element_kind kind, enum element_data_type data_type, struct xml_element *parent, size_t size, xml_node_init_fn init, xml_node_fini_fn fini)
 {
   struct xml_element *e = ddsrt_malloc (size);
   if (e == NULL) {
@@ -879,11 +890,42 @@ static int split_ref (const char *ref, char **lib, char **local_name)
     return *type != NULL ? SD_PARSE_RESULT_OK : SD_PARSE_RESULT_INVALID_REF; \
   }
 
-RESOLVE_REF_FNDEF(qos_profile, qos, qos_profiles)
 RESOLVE_REF_FNDEF(domain, domain, domains)
 RESOLVE_REF_FNDEF(participant, participant, participants)
 RESOLVE_REF_FNDEF(node, node, nodes)
 RESOLVE_REF_FNDEF(application, application, applications)
+
+static int proc_attr_resolve_qos_profile_ref (struct parse_sysdef_state * const pstate, const char *type_ref, struct dds_sysdef_qos_profile **qos_profile)
+{
+  char *lib_name, *local_name;
+  if (*qos_profile != NULL)
+    return SD_PARSE_RESULT_DUPLICATE;
+
+  struct dds_sysdef_qos_lib *lib = NULL;
+  if (split_ref (type_ref, &lib_name, &local_name) != SD_PARSE_RESULT_OK)
+  {
+    struct xml_element *cur = pstate->current->parent;
+    while (cur != NULL && cur->kind != ELEMENT_KIND_QOS_LIB)
+      cur = cur->parent;
+
+    if (cur != NULL)
+      lib = (struct dds_sysdef_qos_lib *) cur;
+    else
+      return SD_PARSE_RESULT_ERR;
+
+    lib_name = ddsrt_strdup(lib->name);
+    local_name = ddsrt_strdup(type_ref);
+  } else {
+    _RESOLVE_LIB (qos, lib_name, lib);
+  }
+
+  if (lib != NULL)
+    _RESOLVE_ENTITY(lib, qos_profile, qos_profiles, local_name, *qos_profile);
+  ddsrt_free (lib_name);
+  ddsrt_free (local_name);
+
+  return *qos_profile != NULL ? SD_PARSE_RESULT_OK : SD_PARSE_RESULT_INVALID_REF;
+}
 
 enum resolve_endpoint_kind {
   RESOLVE_ENDPOINT_READER,
@@ -1077,7 +1119,8 @@ static int proc_attr (void *varg, UNUSED_ARG (uintptr_t eleminfo), const char *n
   struct parse_sysdef_state * const pstate = varg;
   bool attr_processed = false;
 
-  if (ddsrt_strcasecmp(name, "xmlns") == 0 || ddsrt_strcasecmp(name, "xmlns:xsi") == 0 ||ddsrt_strcasecmp(name, "xsi:schemaLocation") == 0)
+  if (ddsrt_strcasecmp(name, "xmlns") == 0 || ddsrt_strcasecmp(name, "xmlns:xsi") == 0 ||
+      ddsrt_strcasecmp(name, "xsi:schemaLocation") == 0 || ddsrt_strcasecmp(name, "xsi:noNamespaceSchemaLocation") == 0)
     return 0;
 
   int ret = SD_PARSE_RESULT_OK;
@@ -1854,10 +1897,13 @@ static uint32_t b64_decode (const unsigned char *text, const uint32_t sz, unsign
   for (size_t i = 0, j = 0; i < sz && j < buff_len; i+=4, j+=3)
   {
     unsigned char chunk[3] = {0x00, 0x00, 0x00};
-    uint32_t tmp = (uint32_t)(base64_dtable[text[i]] << 0x06U) | base64_dtable[text[i+1]];
+    const unsigned char c1 = (i + 1 < sz) ? text[i+1] : (unsigned char) 0;
+    const unsigned char c2 = (i + 2 < sz) ? text[i+2] : (unsigned char) 0;
+    const unsigned char c3 = (i + 3 < sz) ? text[i+3] : (unsigned char) 0;
+    uint32_t tmp = (uint32_t)(base64_dtable[text[i]] << 0x06U) | base64_dtable[c1];
     uint32_t safe = tmp & 0x0FU;
     chunk[0] = (unsigned char)(tmp >> 0x04U);
-    tmp = (safe << 0x0CU) | ((uint32_t)(base64_dtable[text[i+2]] << 0x06U) | base64_dtable[text[i+3]]);
+    tmp = (safe << 0x0CU) | ((uint32_t)(base64_dtable[c2] << 0x06U) | base64_dtable[c3]);
     chunk[2] = (unsigned char)(tmp & 0xFFU);
     chunk[1] = (unsigned char)(tmp >> 0x08U);
     size_t cp_sz = (buff_len - j) < 3? buff_len - j: 3;
@@ -2548,7 +2594,7 @@ static int proc_elem_open (void *varg, UNUSED_ARG (uintptr_t parentinfo), UNUSED
       PARSER_ERROR (pstate, line, "Nested element '%s' not supported", name);
       ret = SD_PARSE_RESULT_SYNTAX_ERR;
     }
-    else if ((pstate->current = new_node (pstate, ELEMENT_KIND_DDS, ELEMENT_DATA_TYPE_GENERIC, NULL, sizeof(struct dds_sysdef_system), NO_INIT, fini_sysdef)) == NULL)
+    else if ((pstate->current = new_node (pstate, ELEMENT_KIND_DDS, ELEMENT_DATA_TYPE_GENERIC, NULL, sizeof(struct dds_sysdef_system), NULL, fini_sysdef)) == NULL)
     {
       PARSER_ERROR (pstate, line, "Error creating root node");
       ret = SD_PARSE_RESULT_ERR;
@@ -3097,6 +3143,11 @@ static dds_return_t sysdef_parse(struct ddsrt_xmlp_state *xmlps, struct parse_sy
     ret = DDS_RETCODE_ERROR;
     if (pstate->sysdef != NULL)
       dds_sysdef_fini_sysdef (pstate->sysdef);
+  }
+  else if (pstate->sysdef == NULL)
+  {
+    SYSDEF_ERROR ("No system definition root element found\n");
+    ret = DDS_RETCODE_ERROR;
   }
   else
   {
