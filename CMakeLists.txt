@@ -10,8 +10,11 @@
 # SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 #
 cmake_minimum_required(VERSION 3.16)
-# C++ is only for Iceoryx plugin
-project(CycloneDDS VERSION 11.0.1 LANGUAGES C CXX)
+project(CycloneDDS VERSION 11.1.0 LANGUAGES C)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  enable_language(OBJC)
+endif()
 
 # Set a default build type if none was specified
 set(default_build_type "RelWithDebInfo")
@@ -52,17 +55,32 @@ if(NOT BUILD_SHARED_LIBS AND NOT CMAKE_CROSSCOMPILING)
   message(WARNING "It is probably best to build a static library as-if cross compiling (e.g., use -DCMAKE_CROSSCOMPILING=1 -DCMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME} -DCMAKE_PREFIX_PATH=<path to shared-library build>)")
 endif()
 
+# When we are build static libraries, Iceoryx requires C++ support at top-level as well.
+if(NOT BUILD_SHARED_LIBS AND ENABLE_ICEORYX)
+  enable_language(CXX)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+
 # By default don't treat warnings as errors, else anyone building it with a different compiler that
 # just happens to generate a warning, as well as anyone adding or modifying something and making a
 # small mistake would run into errors.  CI builds can be configured differently.
 option(WERROR "Treat compiler warnings as errors" OFF)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/Modules")
+set(CycloneDDS_IDLC_GENERATE_CMAKE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/idlc/cmake/Generate.cmake")
 
-option(BUILD_IDLC "Build IDL preprocessor" ${not_crosscompiling})
+option(BUILD_IDLC "Build IDL compiler" ${not_crosscompiling})
 option(BUILD_DDSPERF "Build ddsperf tool" ${not_crosscompiling})
+option(INSTALL_XMLTYPE "Install xmltype tool" OFF)
 
 option(WITH_ZEPHYR "Build for Zephyr RTOS" OFF)
+
+# Check if IDLC is already in the PATH
+find_library(_idlc_backend "cycloneddsidlc" NO_CMAKE_FIND_ROOT_PATH)
+if(BUILD_IDLC OR (CMAKE_CROSSCOMPILING AND _idlc_backend))
+  set(HAVE_IDLC ON CACHE BOOL "IDLC is going to be built or already found on system")
+endif()
 
 # We require C99, test code can benefit from C23
 if(CMAKE_VERSION VERSION_LESS "3.21" OR MSVC)
@@ -87,26 +105,6 @@ if(${CMAKE_C_COMPILER_ID} STREQUAL "SunPro")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "SunOS")
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m64")
   set(CMAKE_LINKER_FLAGS "${CMAKE_LINKER_FLAGS} -m64")
-endif()
-
-# Homebrew
-if(APPLE)
-  # Hint Homebrew prefixes to find_* commands. Use of CMAKE_PREFIX_PATH is
-  # required because full signature mode for find_package implies Config mode.
-  find_program(brew NAMES brew)
-  if (brew)
-    foreach(formula bison)
-      execute_process(
-        COMMAND ${brew} --prefix ${formula}
-        OUTPUT_VARIABLE prefix
-        ERROR_QUIET)
-      string(STRIP "${prefix}" prefix)
-      if(EXISTS "${prefix}")
-        # Append to ensure user specified paths come first.
-        set(CMAKE_PREFIX_PATH "${CMAKE_PREFIX_PATH};${prefix}")
-      endif()
-    endforeach()
-  endif()
 endif()
 
 # Set reasonably strict warning options for clang, gcc, msvc
@@ -297,6 +295,8 @@ if(NOT CYCLONEDDS_BUILD_TESTING STREQUAL "AUTO")
   endif()
 endif()
 
+option(ENABLE_FAKEUDP "Enable the in-process fake UDP transport for tests" ${BUILD_TESTING})
+
 # For special-purpose builds it can be useful to export all symbols from the library,
 # like we do when building the tests.
 option(EXPORT_ALL_SYMBOLS "Export all symbols from the library." OFF)
@@ -319,9 +319,9 @@ if(MSVC)
 endif()
 
 # Build all executables and libraries into the top-level /bin and /lib folders.
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
@@ -354,24 +354,6 @@ endif()
 
 set(CMAKE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
 
-# Generate <Package>Config.cmake
-configure_package_config_file(
-  "PackageConfig.cmake.in"
-  "${PROJECT_NAME}Config.cmake"
-  INSTALL_DESTINATION "${CMAKE_INSTALL_CMAKEDIR}")
-
-# Generate <Package>Version.cmake
-write_basic_package_version_file(
-  "${PROJECT_NAME}ConfigVersion.cmake"
-  VERSION ${PROJECT_VERSION}
-  COMPATIBILITY SameMajorVersion)
-
-install(
-  FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
-        "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
-  DESTINATION "${CMAKE_INSTALL_CMAKEDIR}"
-  COMPONENT dev)
-
 # Generate <Package>Targets.cmake
 install(
   EXPORT ${PROJECT_NAME}
@@ -402,7 +384,7 @@ install(
   COMPONENT dev
 )
 install(
-  FILES "${CycloneDDS_SOURCE_DIR}/cmake/Modules/Generate.cmake"
+  FILES "${CycloneDDS_IDLC_GENERATE_CMAKE}"
   DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}/idlc"
   COMPONENT dev)
 
@@ -417,12 +399,38 @@ set(generated_defconfig_src  "${CMAKE_CURRENT_SOURCE_DIR}/src/core/ddsi/defconfi
 
 add_subdirectory(compat)
 add_subdirectory(src)
-if(BUILD_EXAMPLES)
+add_custom_target(check_generated_sources)
+if(TARGET _confgen_check)
+  add_dependencies(check_generated_sources _confgen_check)
+endif()
+if(TARGET ddsi_xtypes_generated_check)
+  add_dependencies(check_generated_sources ddsi_xtypes_generated_check)
+endif()
+if(BUILD_EXAMPLES AND HAVE_IDLC)
   add_subdirectory(examples)
 endif()
 
-if(DEFINED ENV{LIB_FUZZING_ENGINE})
+if(DEFINED ENV{LIB_FUZZING_ENGINE} AND ${CMAKE_PROJECT_NAME} STREQUAL "CycloneDDS")
   add_subdirectory(fuzz)
 endif()
+
+# Generate <Package>Config.cmake after processing subdirectories because
+# ENABLE_SSL can be AUTO and is resolved in src/CMakeLists.txt.
+configure_package_config_file(
+  "PackageConfig.cmake.in"
+  "${PROJECT_NAME}Config.cmake"
+  INSTALL_DESTINATION "${CMAKE_INSTALL_CMAKEDIR}")
+
+# Generate <Package>Version.cmake
+write_basic_package_version_file(
+  "${PROJECT_NAME}ConfigVersion.cmake"
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion)
+
+install(
+  FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
+  DESTINATION "${CMAKE_INSTALL_CMAKEDIR}"
+  COMPONENT dev)
 
 include(CMakeCPack.cmake)
