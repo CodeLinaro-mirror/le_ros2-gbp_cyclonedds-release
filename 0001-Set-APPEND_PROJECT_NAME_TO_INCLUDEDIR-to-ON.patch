@@ -1,4 +1,4 @@
-From 82ab746131edcc7746380914bf236feddff32bd7 Mon Sep 17 00:00:00 2001
+From 8524598427b1813f9198491c89d28a1fa3e3c101 Mon Sep 17 00:00:00 2001
 From: Shane Loretz <sloretz@openrobotics.org>
 Date: Mon, 21 Mar 2022 14:16:44 -0700
 Subject: [PATCH] Set APPEND_PROJECT_NAME_TO_INCLUDEDIR to ON
